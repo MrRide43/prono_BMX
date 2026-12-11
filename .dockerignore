@@ -1,0 +1,8 @@
+.git
+.claude
+deploy
+data.json
+data.json.tmp
+node_modules
+test.js
+README.md

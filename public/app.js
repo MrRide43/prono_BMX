@@ -333,6 +333,70 @@ function viewRules() {
   </div>`;
 }
 
+// ---------- Pilotes ----------
+let importState = null; // fichier en cours d'import : { mode, filename, payload: { text } | { xlsx }, analysis }
+const GENDERS = { M: 'Hommes', W: 'Femmes', '': 'Genre non précisé' };
+const IMPORT_LABELS = {
+  new: ['À ajouter', 'open'], exists: ['Déjà présent', 'done'], duplicate: ['Doublon dans le fichier', 'done'], similar: ['Ressemble à un pilote existant', 'locked'],
+  invalid: ['Ligne invalide', 'todo'], found: ['Sera retiré', 'locked'], missing: ['Introuvable dans la liste', 'done'],
+};
+
+function viewImport() {
+  const st = importState;
+  const modeSelect = `<div class="field" style="max-width:280px"><label for="f-rider-mode">Que faire du fichier ?</label>
+    <select id="f-rider-mode" data-rider-mode><option value="add" ${!st || st.mode === 'add' ? 'selected' : ''}>Ajouter ces pilotes</option><option value="remove" ${st && st.mode === 'remove' ? 'selected' : ''}>Retirer ces pilotes</option></select></div>`;
+  const picker = `<div class="field"><label for="f-rider-file">Fichier CSV ou Excel (.xlsx)</label><input id="f-rider-file" data-rider-file type="file" accept=".csv,.txt,.xlsx"></div>`;
+  let preview = '';
+  if (st && st.analysis) {
+    const a = st.analysis;
+    const chips = Object.entries(a.summary).map(([k, n]) => `<span class="chip"><span class="tag ${IMPORT_LABELS[k][1]}">${IMPORT_LABELS[k][0]}</span> ${n}</span>`).join('');
+    const order = ['similar', 'invalid', 'new', 'found', 'missing', 'duplicate', 'exists'];
+    const items = [...a.items].sort((x, y) => order.indexOf(x.status) - order.indexOf(y.status));
+    const shown = items.filter((it) => it.status !== 'exists').slice(0, 300);
+    const rows = shown
+      .map((it) => {
+        const [label, tone] = IMPORT_LABELS[it.status];
+        const detail = it.status === 'similar'
+          ? `<label style="display:flex;gap:6px;align-items:center;font-size:15px"><input type="checkbox" data-accept="${esc(it.key)}" style="width:auto"> ${a.mode === 'add' ? `Ajouter quand même (proche de <b>${esc(it.like)}</b>)` : `Retirer <b>${esc(it.like)}</b>`}</label>`
+          : it.status === 'invalid' ? esc(it.reason) : '';
+        return `<tr><td class="l muted">${it.line}</td><td class="l name">${esc(it.name || it.raw)}</td><td class="l"><span class="tag ${tone}">${label}</span></td><td class="l">${detail}</td></tr>`;
+      })
+      .join('');
+    const actionable = (a.summary.new || 0) + (a.summary.found || 0) + (a.summary.similar || 0) + a.items.filter((i) => i.genderUpdate).length;
+    preview = `<h3 style="margin:18px 0 8px">Aperçu : ${esc(st.filename)}</h3>
+      <div class="chips" style="margin-bottom:10px">${chips}</div>
+      ${a.casingFixed ? `<p class="muted small">${a.casingFixed} nom(s) en MAJUSCULES remis en forme (Judy BAAUW → Judy Baauw).</p>` : ''}
+      <p class="muted small">Rien n'est enregistré tant que tu n'as pas cliqué sur « Appliquer ». Les lignes « Ressemble à… » ne sont prises en compte que si tu coches la case.</p>
+      ${rows ? `<div class="table-wrap"><table><thead><tr><th class="l">Ligne</th><th class="l">Nom</th><th class="l">Statut</th><th class="l">Détail</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+      ${items.filter((it) => it.status !== 'exists').length > 300 ? '<p class="muted small">Seules les 300 premières lignes à vérifier sont affichées.</p>' : ''}
+      <div class="actions"><button class="btn" data-action="rider-apply" ${actionable ? '' : 'disabled'}>${a.mode === 'add' ? 'Appliquer l\'ajout' : 'Appliquer le retrait'}</button>
+      <button class="btn ghost" data-action="rider-cancel">Annuler</button></div>`;
+  }
+  return `<div class="panel admin"><h2>Importer ou retirer des pilotes</h2>
+    <p class="muted small">Un fichier avec une colonne « nom » (ou « prénom » + « nom »), et facultativement une colonne « genre » (H/F). Séparateurs <b>; , tabulation</b> reconnus. Les doublons et les noms presque identiques sont signalés avant tout enregistrement.</p>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:end">${modeSelect}${picker}</div>${preview}</div>
+    <form class="panel admin row-form" data-form="rider-add" style="border-top:0">
+      <div style="flex:1 1 220px"><label>Ajouter un pilote</label><input name="name" maxlength="60" required placeholder="Prénom Nom"></div>
+      <div style="flex:0 1 180px"><label>Genre</label><select name="gender"><option value="M">Homme</option><option value="W">Femme</option><option value="">Non précisé</option></select></div>
+      <div class="row-actions"><button class="btn ghost">Ajouter</button></div></form>`;
+}
+
+function viewRiders() {
+  const groups = ['M', 'W', ''].map((g) => ({ g, list: S.roster.filter((r) => (r.gender || '') === g) })).filter((x) => x.list.length);
+  const body = groups.length
+    ? groups
+        .map(
+          ({ g, list }) => `<div class="panel"><h2>${GENDERS[g]} <span class="muted">(${list.length})</span></h2><div class="chips">
+          ${list.map((r) => `<span class="chip rider-chip" data-name="${esc(norm(r.name))}">${esc(r.name)}${S.me.admin ? ` <button class="rider-del" data-action="rider-delete" data-id="${r.id}" title="Retirer ${esc(r.name)}" aria-label="Retirer ${esc(r.name)}">✕</button>` : ''}</span>`).join('')}</div></div>`
+        )
+        .join('')
+    : `<div class="panel"><p class="muted" style="margin:0">La liste des pilotes est vide.${S.me.admin ? ' Importe un fichier ci-dessous.' : " L'organisateur peut l'alimenter."}</p></div>`;
+  return `<div class="page-head"><h1>Pilotes</h1><span class="muted">${S.roster.length} pilote${S.roster.length > 1 ? 's' : ''}</span></div>
+    <p class="muted">Cette liste alimente les suggestions quand tu saisis un pronostic. Tu peux toujours taper un autre nom.</p>
+    ${S.roster.length ? '<div class="field" style="max-width:340px"><input data-rider-search type="search" placeholder="Rechercher un pilote…" aria-label="Rechercher un pilote" autocomplete="off"></div>' : ''}
+    ${body}${S.me.admin ? viewImport() : ''}`;
+}
+
 function viewAdmin() {
   if (!S.me.admin) return viewRaces();
   const s = S.settings;
@@ -403,14 +467,14 @@ function render() {
     return;
   }
   const [, page = 'courses', arg] = location.hash.split('/');
-  const views = { courses: viewRaces, course: () => viewRace(arg), classement: () => viewStandings(arg || 'general'), reglement: viewRules, admin: viewAdmin, compte: viewAccount };
+  const views = { courses: viewRaces, course: () => viewRace(arg), classement: () => viewStandings(arg || 'general'), reglement: viewRules, pilotes: viewRiders, admin: viewAdmin, compte: viewAccount };
   const seasonSelect = S.seasons.length > 1
     ? `<select data-season aria-label="Saison affichée" style="width:auto;padding:4px 8px">${S.seasons.map((x) => `<option value="${x.id}" ${x.id === S.season.id ? 'selected' : ''}>Saison ${esc(x.name)}${x.current ? ' (en cours)' : ''}</option>`).join('')}</select>`
     : '';
   const link = (href, label, key) => `<a href="${href}" class="${page === key || (key === 'courses' && page === 'course') ? 'on' : ''}">${label}</a>`;
   app.innerHTML = `<header class="topbar"><div class="topbar-in">
       <a class="logo" href="#/courses">BMX World<b>Pronos ${esc(S.season.name)}</b></a>
-      <nav>${link('#/courses', 'Courses', 'courses')}${link('#/classement/general', 'Classement', 'classement')}${link('#/reglement', 'Règlement', 'reglement')}${S.me.admin ? link('#/admin', 'Organisateur', 'admin') : ''}</nav>
+      <nav>${link('#/courses', 'Courses', 'courses')}${link('#/classement/general', 'Classement', 'classement')}${link('#/reglement', 'Règlement', 'reglement')}${link('#/pilotes', 'Pilotes', 'pilotes')}${S.me.admin ? link('#/admin', 'Organisateur', 'admin') : ''}</nav>
       <div class="who">${seasonSelect}<a href="#/compte" title="Mon compte">${esc(S.me.name)}</a> <button class="btn ghost" data-action="logout">Déconnexion</button></div>
     </div></header><main>${(views[page] || viewRaces)()}</main>`;
 }
@@ -420,7 +484,55 @@ window.addEventListener('hashchange', () => {
 });
 
 // ---------- Événements ----------
+// Lit un fichier choisi : Excel (.xlsx) envoyé en base64, sinon texte (UTF-8, ou Windows-1252 pour un CSV enregistré par Excel)
+async function readUpload(file) {
+  const buf = await file.arrayBuffer();
+  if (/\.xlsx$/i.test(file.name)) {
+    let bin = '';
+    const bytes = new Uint8Array(buf);
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { xlsx: btoa(bin) };
+  }
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(buf) };
+  } catch {
+    return { text: new TextDecoder('windows-1252').decode(buf) };
+  }
+}
+async function analyzeImport(file, mode) {
+  try {
+    const payload = await readUpload(file);
+    const analysis = await call('POST', '/api/admin/riders/analyze', { mode, ...payload });
+    importState = { mode, filename: file.name, payload, analysis };
+  } catch (err) {
+    importState = null;
+    toast(err.message, true);
+  }
+  render();
+}
+app.addEventListener('input', (event) => {
+  if (!event.target.matches('[data-rider-search]')) return;
+  const q = norm(event.target.value);
+  document.querySelectorAll('.rider-chip').forEach((el) => (el.hidden = Boolean(q) && !el.dataset.name.includes(q)));
+});
 app.addEventListener('change', (event) => {
+  if (event.target.matches('[data-rider-file]')) {
+    const file = event.target.files[0];
+    const mode = (app.querySelector('[data-rider-mode]') || {}).value || 'add';
+    if (file) analyzeImport(file, mode);
+    return;
+  }
+  if (event.target.matches('[data-rider-mode]')) {
+    // Changer de mode après le choix du fichier : on ré-analyse le même fichier
+    if (importState) {
+      const { filename, payload } = importState;
+      call('POST', '/api/admin/riders/analyze', { mode: event.target.value, ...payload })
+        .then((analysis) => (importState = { mode: event.target.value, filename, payload, analysis }))
+        .catch((err) => toast(err.message, true))
+        .finally(render);
+    }
+    return;
+  }
   if (!event.target.matches('[data-season]')) return;
   seasonId = event.target.value;
   if (location.hash.startsWith('#/course/')) location.hash = '#/courses'; // déclenche le rechargement
@@ -440,8 +552,10 @@ app.addEventListener('submit', async (event) => {
       return act('PUT', `${seasonApi()}/races/${race.id}`, { deadline: form.elements.deadline.value ? new Date(form.elements.deadline.value).toISOString() : null }, 'Heure limite enregistrée.');
     case 'results':
       return act('PUT', `${seasonApi()}/races/${race.id}`, { results: readPodiums(form, race, 'r') }, 'Résultats enregistrés.');
+    case 'rider-add':
+      return act('POST', '/api/admin/riders', { name: form.elements.name.value, gender: form.elements.gender.value }, 'Pilote ajouté.');
     case 'password':
-      if (form.elements.password.value !== form.elements.confirm.value) return toast('Les deux nouveaux mots de passe sont différents.', true);
+      if (form.elements.password.value !==form.elements.confirm.value) return toast('Les deux nouveaux mots de passe sont différents.', true);
       return act('PUT', '/api/password', { current: form.elements.current.value, password: form.elements.password.value }, 'Mot de passe modifié.');
     case 'season-new':
       try {
@@ -474,6 +588,23 @@ app.addEventListener('click', async (event) => {
   switch (d.action) {
     case 'logout':
       return act('POST', '/api/logout', {});
+    case 'rider-cancel':
+      importState = null;
+      return render();
+    case 'rider-apply': {
+      const accept = [...app.querySelectorAll('[data-accept]:checked')].map((c) => c.dataset.accept);
+      try {
+        const { result } = await call('POST', '/api/admin/riders/apply', { mode: importState.mode, ...importState.payload, accept });
+        importState = null;
+        toast(result.added ? `${result.added} pilote(s) ajouté(s).` : result.removed ? `${result.removed} pilote(s) retiré(s).` : 'Liste à jour.');
+      } catch (err) {
+        toast(err.message, true);
+      }
+      return refresh();
+    }
+    case 'rider-delete':
+      if (confirm('Retirer ce pilote de la liste ?')) return act('DELETE', `/api/admin/riders/${d.id}`, {}, 'Pilote retiré.');
+      return;
     case 'toggle':
       return act('PUT', d.key === 'jokers' ? seasonApi() : '/api/admin/settings', { [d.key]: d.value === 'true' }, 'Réglage enregistré.');
     case 'clear-results':

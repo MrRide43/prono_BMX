@@ -5,6 +5,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const R = require('./rules');
+const Riders = require('./riders');
+const { xlsxToCsv } = require('./xlsx');
 
 const PORT = process.env.PORT || 3000;
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
@@ -14,7 +16,8 @@ const MIN_PASSWORD = 8;
 
 // ---------- Données (fichier JSON) ----------
 // db.seasons : une entrée par saison, avec son calendrier, ses résultats et ses pronostics.
-let db = { version: 2, users: [], sessions: {}, settings: { registration: true, currentSeason: null }, seasons: [] };
+// db.riders : liste des pilotes [{ id, name, gender: 'M' | 'W' | null }], commune à toutes les saisons.
+let db = { version: 2, users: [], sessions: {}, settings: { registration: true, currentSeason: null }, seasons: [], riders: [] };
 if (fs.existsSync(DATA_FILE)) {
   const old = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
   if (old.version === 2) {
@@ -27,6 +30,7 @@ if (fs.existsSync(DATA_FILE)) {
     db.seasons = [{ id: '2026', name: '2026', jokers: old.settings ? old.settings.jokers !== false : true, races, pronos: old.pronos || {} }];
   }
 }
+if (!Array.isArray(db.riders)) db.riders = [];
 if (!db.seasons.length) db.seasons.push({ id: '2026', name: '2026', jokers: true, races: R.calendar2026(), pronos: {} });
 if (!db.seasons.some((s) => s.id === db.settings.currentSeason)) db.settings.currentSeason = db.seasons[db.seasons.length - 1].id;
 
@@ -48,12 +52,12 @@ class HttpError extends Error {
 const fail = (status, message) => {
   throw new HttpError(status, message);
 };
-function readBody(req) {
+function readBody(req, limit = 100000) {
   return new Promise((resolve, reject) => {
     let data = '';
     req.on('data', (chunk) => {
       data += chunk;
-      if (data.length > 100000) reject(new HttpError(413, 'Requête trop volumineuse.'));
+      if (data.length > limit) reject(new HttpError(413, 'Requête trop volumineuse.'));
     });
     req.on('end', () => {
       try {
@@ -191,6 +195,21 @@ function applyRaceInfo(race, body) {
   }
 }
 
+// Fichier de pilotes envoyé par l'organisateur : texte CSV (body.text) ou classeur Excel .xlsx (body.xlsx, en base64)
+function analyzeUpload(body, mode) {
+  let text = '';
+  try {
+    if (typeof body.xlsx === 'string' && body.xlsx) text = xlsxToCsv(Buffer.from(body.xlsx, 'base64'));
+    else text = String(body.text || '');
+    if (!text.trim()) fail(400, 'Le fichier est vide.');
+    return Riders.analyze(text, db.riders, mode);
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    if (err instanceof RangeError || /Excel|feuille|xlsx/.test(err.message)) fail(400, err.message);
+    throw err;
+  }
+}
+
 // ---------- État envoyé au navigateur ----------
 function buildState(me, season) {
   const isCurrent = season.id === db.settings.currentSeason;
@@ -204,6 +223,10 @@ function buildState(me, season) {
   const addRiders = (podiums) => {
     for (const cat in podiums || {}) for (const n of podiums[cat]) if (riders[cat] && !riders[cat].has(R.norm(n))) riders[cat].set(R.norm(n), n);
   };
+  // La liste des pilotes alimente les suggestions de chaque catégorie (hommes / femmes ; genre inconnu = les deux)
+  for (const cat in R.CATS) {
+    for (const r of db.riders) if (!r.gender || r.gender === R.CATS[cat].gender) if (!riders[cat].has(R.norm(r.name))) riders[cat].set(R.norm(r.name), r.name);
+  }
   for (const s of db.seasons) {
     for (const race of s.races) {
       addRiders(race.results);
@@ -230,6 +253,7 @@ function buildState(me, season) {
     blocks: R.blocksOf(season.races),
     races,
     players: db.users.map((u) => ({ id: u.id, name: u.name, admin: u.admin })),
+    roster: db.riders.map((r) => ({ id: r.id, name: r.name, gender: r.gender || null })).sort((a, b) => a.name.localeCompare(b.name)),
     standings: { general: standings.general, blocks: standings.blocks },
     jokerUsage: R.jokerUsage(season.races, season.pronos, me.id, null),
     riders: Object.fromEntries(Object.entries(riders).map(([c, m]) => [c, [...m.values()].sort((a, b) => a.localeCompare(b))])),
@@ -245,7 +269,8 @@ async function api(req, res, url) {
     if (origin && new URL(origin).host !== req.headers.host) fail(403, 'Origine de la requête refusée.');
     if (!/^application\/json/.test(req.headers['content-type'] || '')) fail(415, 'Requête invalide.');
   }
-  const body = req.method === 'GET' ? {} : await readBody(req);
+  // Les imports de fichiers de pilotes (CSV ou Excel en base64) peuvent dépasser la limite habituelle
+  const body = req.method === 'GET' ? {} : await readBody(req, url.pathname.startsWith('/api/admin/riders/') ? 6000000 : 100000);
   const ipKey = 'ip:' + clientIp(req);
 
   if (route === 'POST /api/register') {
@@ -387,6 +412,34 @@ async function api(req, res, url) {
     } else {
       fail(404, 'Route inconnue.');
     }
+    save();
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // Pilotes : import / retrait par fichier (CSV ou Excel), ajout et suppression à l'unité
+  if (route === 'POST /api/admin/riders/analyze' || route === 'POST /api/admin/riders/apply') {
+    const mode = body.mode === 'remove' ? 'remove' : 'add';
+    const analysis = analyzeUpload(body, mode);
+    if (route.endsWith('/analyze')) return sendJson(res, 200, analysis);
+    const accept = new Set(Array.isArray(body.accept) ? body.accept.map(String) : []);
+    const { riders, result } = Riders.apply(db.riders, analysis, accept, newId);
+    db.riders = riders;
+    save();
+    return sendJson(res, 200, { ok: true, result });
+  }
+  if (route === 'POST /api/admin/riders') {
+    const name = Riders.cleanDisplayName(body.name);
+    const problem = Riders.validateName(name);
+    if (problem) fail(400, problem);
+    if (db.riders.some((r) => R.norm(r.name) === R.norm(name))) fail(409, 'Ce pilote existe déjà.');
+    db.riders.push({ id: newId(), name, gender: Riders.parseGender(body.gender) });
+    save();
+    return sendJson(res, 200, { ok: true });
+  }
+  m = /^DELETE \/api\/admin\/riders\/(\w+)$/.exec(route);
+  if (m) {
+    if (!db.riders.some((r) => r.id === m[1])) fail(404, 'Pilote inconnu.');
+    db.riders = db.riders.filter((r) => r.id !== m[1]);
     save();
     return sendJson(res, 200, { ok: true });
   }
