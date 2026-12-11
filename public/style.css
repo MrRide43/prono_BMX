@@ -72,6 +72,8 @@ label { display: block; font-weight: 700; text-transform: uppercase; letter-spac
 .tag.done { color: var(--muted); }
 .tag.joker { color: #000; background: var(--yellow); border-color: var(--yellow); }
 .tag.todo { color: var(--red); }
+.tag.peek { color: #000; background: var(--green); border-color: var(--green); }
+.tag.peek.wait { color: var(--muted); background: transparent; border-color: var(--line); }
 
 /* ---------- Plaque de course ---------- */
 .plate { flex: none; width: 58px; height: 52px; display: grid; place-items: center; background: #fff; color: #000; font: 400 28px var(--display); border: 3px solid #000; border-radius: 10px 10px 16px 16px; box-shadow: 0 0 0 2px var(--yellow); }

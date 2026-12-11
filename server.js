@@ -215,9 +215,10 @@ function buildState(me, season) {
   const races = R.sortRaces(season.races).map((race) => {
     const all = season.pronos[race.id] || {};
     const locked = isLocked(season, race);
-    // Article 6 : les pronostics des autres restent secrets jusqu'à l'heure limite
+    // Article 6 : les pronostics des autres ne sont visibles qu'à celui qui a déjà validé le sien (ou après l'heure limite)
     const pronos = {};
-    for (const uid in all) if (locked || uid === me.id) pronos[uid] = { picks: all[uid].picks, joker: all[uid].joker };
+    const iHaveSubmitted = Boolean(all[me.id]);
+    for (const uid in all) if (locked || iHaveSubmitted || uid === me.id) pronos[uid] = { picks: all[uid].picks, joker: all[uid].joker };
     return { ...race, name: R.raceName(race), cats: R.catsOf(race), locked, submitted: Object.keys(all), pronos, scores: standings.scores[race.id] || null };
   });
   return {
@@ -309,6 +310,8 @@ async function api(req, res, url) {
     const season = currentSeason();
     const race = season.races.find((r) => r.id === m[1]) || fail(404, 'Course inconnue.');
     if (isLocked(season, race)) fail(403, "L'heure limite est passée : les pronostics sont verrouillés.");
+    // Un pronostic validé est définitif : on ne peut plus le copier après avoir vu ceux des autres
+    if (season.pronos[race.id] && season.pronos[race.id][me.id]) fail(403, 'Ton pronostic est déjà validé : il ne peut plus être modifié.');
     const picks = cleanPodiums(race, body.picks);
     if (!Object.keys(picks).length) fail(400, 'Remplis au moins une catégorie.');
     const mine = (season.pronos[race.id] = season.pronos[race.id] || {});

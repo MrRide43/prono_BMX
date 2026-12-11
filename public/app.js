@@ -138,10 +138,13 @@ function viewRaces() {
           const mine = r.pronos[S.me.id];
           const score = r.scores && r.scores[S.me.id];
           const pronoTag = mine ? '<span class="tag done">Prono envoyé</span>' : r.locked ? '<span class="tag done">Pas de prono</span>' : '<span class="tag todo">Prono à faire</span>';
+          // Pastille : pronos des autres déjà validés, à découvrir (course encore ouverte)
+          const others = r.submitted.filter((id) => id !== S.me.id).length;
+          const peek = !r.locked && others ? `<span class="tag peek ${mine ? '' : 'wait'}" title="${mine ? 'Clique pour les voir' : 'Valide ton prono pour les découvrir'}">${mine ? '👀' : '🔒'} ${others} prono${others > 1 ? 's' : ''} à découvrir</span>` : '';
           return `<a class="race-card" href="#/course/${r.id}">${plate(r)}
             <div class="info"><div class="city">${esc(r.city)} <span class="muted">${r.country}</span></div>
             <div class="muted">${esc(r.name)} · ${frDate(r.date)}</div>
-            <div class="meta">${statusTag(r)}${pronoTag}</div></div>
+            <div class="meta">${statusTag(r)}${pronoTag}${peek}</div></div>
             ${score ? `<div class="pts">${score.points}<small> pts</small></div>` : ''}</a>`;
         })
         .join('');
@@ -153,8 +156,22 @@ function viewRaces() {
   return `<div class="page-head"><h1>Les courses</h1><span class="muted">Saison ${esc(S.season.name)}</span></div>${archive}${S.season.current ? viewJokers() : ''}${empty}${blocks}`;
 }
 
+// Prono déjà validé : récapitulatif en lecture seule
+function viewMyProno(race, mine) {
+  const cats = race.cats
+    .filter((c) => mine.picks[c])
+    .map((c) => `<div class="cat"><h3>${esc(S.cats[c].label)} ${S.season.jokers && race.type === 'wc' && mine.joker === c ? '<span class="tag joker">Joker ×2</span>' : ''}</h3>${mine.picks[c]
+      .map((n, i) => `<div class="pos-row"><span class="pos p${i + 1}">${i + 1}</span><b>${esc(n)}</b></div>`)
+      .join('')}</div>`)
+    .join('');
+  return `<div class="panel"><h2>Mon pronostic <span class="tag done">Validé</span></h2>
+    <p class="muted">🔒 Ton pronostic est validé et ne peut plus être modifié. Tu peux maintenant voir ceux des autres joueurs ci-dessous.</p>
+    <div class="cat-grid">${cats}</div></div>`;
+}
+
 function viewPronoForm(race) {
   const mine = race.pronos[S.me.id] || { picks: {}, joker: null };
+  if (race.pronos[S.me.id]) return viewMyProno(race, mine);
   let joker = '';
   if (S.season.jokers && race.type === 'wc') {
     const usage = { ...S.jokerUsage };
@@ -166,21 +183,32 @@ function viewPronoForm(race) {
       <select id="f-joker" name="joker"><option value="">Aucun joker (il sera perdu)</option>${options}</select></div>`;
   }
   return `<form class="panel" data-form="prono" data-race="${race.id}"><h2>Mon pronostic</h2>
-    <p class="muted">Donne le podium de chaque catégorie, dans l'ordre. Modifiable jusqu'à l'heure limite ; personne ne voit ton pronostic avant.</p>
+    <p class="muted">Donne le podium de chaque catégorie, dans l'ordre. <b>Attention : une fois validé, ton pronostic n'est plus modifiable.</b> Les joueurs qui ont déjà validé le leur pourront le voir ; les autres non.</p>
     ${podiumInputs(race, 'p', mine.picks)}${joker}
-    <div class="actions"><button class="btn">${race.pronos[S.me.id] ? 'Modifier mon prono' : 'Envoyer mon prono'}</button></div></form>`;
+    <div class="actions"><button class="btn">Valider mon prono</button></div></form>`;
 }
 
-function viewLockedPronos(race) {
+// Course encore ouverte : les pronos des autres ne se débloquent qu'après avoir envoyé le sien
+function viewOpenPronos(race) {
+  if (!race.pronos[S.me.id]) {
+    return `<div class="panel"><h2>Pronos des autres</h2><p class="muted" style="margin:0">🔒 Envoie ton pronostic pour découvrir ceux des joueurs qui ont déjà validé le leur (${race.submitted.length} pour l'instant).</p></div>`;
+  }
+  const others = Object.keys(race.pronos).filter((id) => id !== S.me.id);
+  if (!others.length) return '<div class="panel"><h2>Pronos des autres</h2><p class="muted" style="margin:0">Personne d\'autre n\'a encore validé son pronostic. Reviens plus tard !</p></div>';
+  const onlyOthers = { ...race, pronos: Object.fromEntries(others.map((id) => [id, race.pronos[id]])) };
+  return viewLockedPronos(onlyOthers, 'Pronos des autres joueurs', 'Visibles parce que tu as validé le tien. Les pronos validés ne sont plus modifiables.');
+}
+
+function viewLockedPronos(race, title, note) {
   const hasResults = Object.keys(race.results).length > 0;
-  const ids = Object.keys(race.pronos).sort((a, b) => ((race.scores?.[b]?.points || 0) - (race.scores?.[a]?.points || 0)) || playerName(a).localeCompare(playerName(b)));
+  const ids = Object.keys(race.pronos).sort((a, b) => ((race.scores?.[b]?.points || 0) - (race.scores?.[a]?.points || 0)) || (a === S.me.id ? -1 : b === S.me.id ? 1 : 0) || playerName(a).localeCompare(playerName(b)));
   if (!ids.length) return '<div class="panel"><h2>Pronostics</h2><p class="muted">Aucun pronostic envoyé pour cette course.</p></div>';
   const cats = race.cats
     .map((c) => {
       const result = (race.results[c] || []).map(norm);
       const resultHtml = race.results[c]
         ? race.results[c].map((n, i) => `<div class="pos-row"><span class="pos p${i + 1}">${i + 1}</span><b>${esc(n)}</b></div>`).join('')
-        : '<p class="muted small">Résultat en attente</p>';
+        : race.locked ? '<p class="muted small">Résultat en attente</p>' : '';
       const players = ids
         .filter((id) => race.pronos[id].picks[c])
         .map((id) => {
@@ -199,8 +227,8 @@ function viewLockedPronos(race) {
   const totals = hasResults
     ? `<div class="chips" style="margin-bottom:14px">${ids.map((id) => `<span class="chip">${esc(playerName(id))} : <b>${race.scores[id].points} pts</b></span>`).join('')}</div>`
     : '';
-  return `<div class="panel"><h2>${hasResults ? 'Résultats et pronostics' : 'Pronostics de tous les joueurs'}</h2>${totals}
-    <div class="legend small muted"><span style="--c:var(--green)">Pilote bien placé</span><span style="--c:var(--orange)">Pilote sur le podium</span></div>
+  return `<div class="panel"><h2>${title || (hasResults ? 'Résultats et pronostics' : 'Pronostics de tous les joueurs')}</h2>${note ? `<p class="muted small">${note}</p>` : ''}${totals}
+    ${hasResults ? '<div class="legend small muted"><span style="--c:var(--green)">Pilote bien placé</span><span style="--c:var(--orange)">Pilote sur le podium</span></div>' : ''}
     <div class="cat-grid">${cats}</div></div>`;
 }
 
@@ -233,7 +261,7 @@ function viewRace(id) {
       <div class="muted">${esc(race.name)} · ${frDate(race.date)} · Bloc ${race.block}</div></div></div>
       <div style="text-align:right">${statusTag(race)}<div class="muted small" style="margin-top:6px">${deadline}</div></div></div>
     ${race.locked ? viewLockedPronos(race) : viewPronoForm(race)}
-    ${race.locked ? '' : submitted}
+    ${race.locked ? '' : submitted + viewOpenPronos(race)}
     ${viewRaceAdmin(race)}`;
 }
 
@@ -291,7 +319,7 @@ function viewRules() {
       <p>Le classement général ne tient pas compte des blocs : c'est le cumul des points de toutes les courses.</p>`)}
     ${art(5, 'Jokers', jokers)}
     ${art(6, 'Envoi des pronostics', `<p>Pour garantir le fair-play, personne ne doit pouvoir copier les pronostics d'un autre avant d'envoyer les siens. Les pronostics s'envoient la veille de la course ou le jour même, jusqu'à une heure avant le début des essais. L'heure limite est précisée pour chaque course.</p>
-      <p class="app-note">Dans l'application : chaque pronostic reste secret jusqu'à l'heure limite fixée par l'organisateur. Ensuite, les pronostics sont verrouillés et visibles par tous.</p>`)}
+      <p class="app-note">Dans l'application : dès que tu as validé ton pronostic (il n'est alors plus modifiable), tu peux voir ceux des joueurs qui ont déjà validé le leur (et eux voient le tien). Tant que tu n'as pas validé, tu ne vois rien. À l'heure limite, les pronostics sont verrouillés et visibles par tous.</p>`)}
     ${art(7, 'Système de récompenses / gages', `<p>À l'issue de chaque bloc, les participants ont jusqu'au début du bloc suivant pour organiser une soirée dans un bar :</p>
       <ul><li>Le 1er se fait payer deux verres par le 7e et reçoit le porte-clé de vainqueur du bloc</li><li>Le 2e se fait payer deux verres par le 6e</li><li>Le 3e se fait payer un verre par le 5e</li>
       <li>Le 4e ne se fait rien payer et ne paye rien à personne</li><li>Le 5e paye un verre au 3e</li><li>Le 6e paye deux verres au 2e</li><li>Le 7e paye deux verres au 1er et une planche commune pour grignoter</li></ul>
@@ -406,6 +434,7 @@ app.addEventListener('submit', async (event) => {
     case 'auth':
       return act('POST', authMode === 'login' ? '/api/login' : '/api/register', { name: form.elements.name.value, password: form.elements.password.value });
     case 'prono':
+      if (!confirm('Valider ce pronostic ? Une fois validé, tu ne pourras plus le modifier.')) return;
       return act('PUT', `/api/pronos/${race.id}`, { picks: readPodiums(form, race, 'p'), joker: form.elements.joker ? form.elements.joker.value : null }, 'Pronostic enregistré !');
     case 'deadline':
       return act('PUT', `${seasonApi()}/races/${race.id}`, { deadline: form.elements.deadline.value ? new Date(form.elements.deadline.value).toISOString() : null }, 'Heure limite enregistrée.');
